@@ -7,7 +7,7 @@ from typing import Any, TextIO
 
 import websockets
 
-from book import DEPTH, Book
+from src.book import DEPTH, Book
 
 URL = "wss://ws.kraken.com/v2"
 SNAPSHOT_INTERVAL_SECONDS = 300
