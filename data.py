@@ -127,4 +127,4 @@ async def stream_kraken_book(
             await asyncio.sleep(5)
 
 if __name__ == "__main__":
-    asyncio.run(stream_kraken_book(["BTC/USD", "ETH/USD"], depth=25))
+    asyncio.run(stream_kraken_book(["BTC/USD", "ETH/USD"], depth=1000))
