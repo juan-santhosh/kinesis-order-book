@@ -22,16 +22,11 @@ class Book:
             else:
                 levels[price_key] = (price, quantity)
 
-        self._truncate(self.bids, descending=True)
-        self._truncate(self.asks, descending=False)
+        for price_key in sorted(self.bids, reverse=True)[self.depth:]:
+            del self.bids[price_key]
 
-    def _truncate(
-        self, levels: dict[Decimal, Level], descending: bool
-    ) -> None:
-        
-        if len(levels) > self.depth:
-            for price_key in sorted(levels, reverse=descending)[self.depth:]:
-                del levels[price_key]
+        for price_key in sorted(self.asks)[self.depth:]:
+            del self.asks[price_key]
 
     def top(self, level_count: int = 10) -> dict[str, list[Level]]:
         bid_prices = sorted(self.bids, reverse=True)[:level_count]
@@ -53,7 +48,7 @@ class Book:
 
         return zlib.crc32(checksum_text.encode())
 
-    def as_changes(self) -> list[Change]:
+    def changes(self) -> list[Change]:
         bid_changes = [("buy", *level) for level in self.bids.values()]
         ask_changes = [("sell", *level) for level in self.asks.values()]
 
