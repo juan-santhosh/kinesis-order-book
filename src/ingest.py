@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import json
 import time
@@ -5,6 +6,7 @@ import uuid
 from decimal import Decimal
 from typing import Any, TextIO
 
+import boto3
 import websockets
 
 from book import DEPTH, Book
@@ -98,7 +100,7 @@ class Session:
 
         return records
 
-async def run(product: str, output_file: TextIO) -> None:
+async def run(product: str, queue: asyncio.Queue[dict[str, Any]]) -> None:
     async for websocket in websockets.connect(URL, max_size=None):
         session = Session(product)
 
@@ -109,7 +111,7 @@ async def run(product: str, output_file: TextIO) -> None:
                 message = json.loads(raw_message, parse_float=Decimal)
 
                 for record in session.handle(message, time.monotonic()):
-                    output_file.write(json.dumps(record) + "\n")
+                    await queue.put(record)
 
         except websockets.ConnectionClosed:
             print("Disconnected, reconnecting")
@@ -120,7 +122,32 @@ async def run(product: str, output_file: TextIO) -> None:
             await websocket.close()
             await asyncio.sleep(1)
 
+async def write(
+    queue: asyncio.Queue[dict[str, Any]], output_file: TextIO
+) -> None:
+    
+    while True:
+        output_file.write(json.dumps(await queue.get()) + "\n")
+
+async def main(stream: str | None) -> None:
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=5000)
+
+    with open("capture.jsonl", "a", buffering=1) as capture_file:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(run("BTC/USD", queue))
+
+            if stream:
+                tasks.create_task(
+                    publish(queue, stream, boto3.client("kinesis"))
+                )
+            else:
+                tasks.create_task(write(queue, capture_file))
 
 if __name__ == "__main__":
-    with open("capture.jsonl", "a", buffering=1) as capture_file:
-        asyncio.run(run("BTC/USD", capture_file))
+    parser = argparse.ArgumentParser()
+    
+    parser.add_argument(
+        "--stream", help="Kinesis stream; omit to write capture.jsonl"
+    )
+
+    asyncio.run(main(parser.parse_args().stream))
