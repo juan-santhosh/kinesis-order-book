@@ -11,7 +11,6 @@ import boto3
 import websockets
 
 from book import DEPTH, Book
-from kinesis import publish
 
 URL = "wss://ws.kraken.com/v2"
 FLUSH_SECONDS = 1.0
