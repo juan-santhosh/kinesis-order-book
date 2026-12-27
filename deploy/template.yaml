@@ -1,0 +1,14 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Market data capture and replay
+
+Parameters:
+  StreamName: {Type: String, Default: market-data}
+  LogRetentionDays: {Type: Number, Default: 7}
+
+Resources:
+  Stream:
+    Type: AWS::Kinesis::Stream
+    Properties:
+      Name: !Ref StreamName
+      ShardCount: 1
+      RetentionPeriodHours: 24
