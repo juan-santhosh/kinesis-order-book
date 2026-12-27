@@ -8,6 +8,7 @@ from typing import Any, TextIO
 import websockets
 
 from book import DEPTH, Book
+from kinesis import publish
 
 URL = "wss://ws.kraken.com/v2"
 SNAPSHOT_INTERVAL_SECONDS = 300
