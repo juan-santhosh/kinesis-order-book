@@ -12,3 +12,11 @@ Resources:
       Name: !Ref StreamName
       ShardCount: 1
       RetentionPeriodHours: 24
+
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: market-hot
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: pk, AttributeType: S}]
+      KeySchema: [{AttributeName: pk, KeyType: HASH}]
