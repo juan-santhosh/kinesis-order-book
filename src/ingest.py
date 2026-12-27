@@ -1,10 +1,11 @@
 import argparse
 import asyncio
 import json
+import signal
 import time
 import uuid
 from decimal import Decimal
-from typing import Any, TextIO
+from typing import Any
 
 import boto3
 import websockets
@@ -13,18 +14,8 @@ from book import DEPTH, Book
 from kinesis import publish
 
 URL = "wss://ws.kraken.com/v2"
-SNAPSHOT_INTERVAL_SECONDS = 300
-TOP_INTERVAL_SECONDS = 0.5
-
-def subscribe_message(product: str) -> str:
-    return json.dumps({
-        "method": "subscribe", 
-        "params": {
-            "channel": "book", 
-            "symbol": [product], 
-            "depth": DEPTH
-        }
-    })
+FLUSH_SECONDS = 1.0
+SNAPSHOT_SECONDS = 300.0
 
 class Session:
     def __init__(self, product: str) -> None:
@@ -32,7 +23,8 @@ class Session:
         self.session_id = uuid.uuid4().hex
         self.sequence_number = 0
         self.book = Book()
-        self.last_snapshot_time = self.last_top_time = float("-inf")
+        self.updates: list[dict[str, Any]] = []
+        self.last_snapshot_time = float("-inf")
 
     def record(self, type: str, data: dict[str, Any]) -> dict[str, Any]:
         self.sequence_number += 1
@@ -46,7 +38,21 @@ class Session:
             "data": json.dumps(data, separators=(",", ":")),
         }
 
-    def handle(self, message: dict[str, Any], current_time: float) -> list[dict[str, Any]]:
+    def snapshot(self, current_time: float) -> dict[str, Any]:
+        self.last_snapshot_time = current_time
+
+        return self.record(
+            "snapshot", 
+            {
+                "changes": self.book.changes(), 
+                "checksum": self.book.checksum()
+            }
+        )
+
+    def handle(
+        self, message: dict[str, Any], current_time: float
+    ) -> list[dict[str, Any]]:
+        
         if message.get("success") is False:
             raise RuntimeError(message.get("error"))
 
@@ -71,47 +77,61 @@ class Session:
         if self.book.checksum() != data["checksum"]:
             raise ValueError("Checksum misatch")
 
-        records = []
+        if is_snapshot:
+            return [self.snapshot(current_time)]
 
-        if not is_snapshot:
-            record = self.record(
-                "delta", {"changes": changes, "checksum": data["checksum"]}
-            )
+        self.updates.append({
+            "time": time.time_ns() // 1_000_000,
+            "changes": changes, "checksum": data["checksum"]
+        })
 
-            records.append(record)
+        return []
 
-        time_since_snapshot = current_time - self.last_snapshot_time
+    def flush(self, current_time: float) -> list[dict[str, Any]]:
+        if not self.updates:
+            return []
+        
+        records = [
+            self.record("delta", {"updates": self.updates}),
+            self.record("top", self.book.top())
+        ]
+        
+        self.updates = []
 
-        if is_snapshot or time_since_snapshot >= SNAPSHOT_INTERVAL_SECONDS:
-            record = self.record(
-                "snapshot", {
-                    "changes": self.book.changes(), 
-                    "checksum": data["checksum"]
-                }
-            )
-
-            records.append(record)
-            
-            self.last_snapshot_time = current_time
-
-        if current_time - self.last_top_time >= TOP_INTERVAL_SECONDS:
-            records.append(self.record("top", self.book.top()))
-            self.last_top_time = current_time
+        if current_time - self.last_snapshot_time >= SNAPSHOT_SECONDS:
+            records.append(self.snapshot(current_time))
 
         return records
 
-async def run(product: str, queue: asyncio.Queue[dict[str, Any]]) -> None:
+async def feed(product: str, queue: asyncio.Queue[dict[str, Any]]) -> None:
+    subscribe = json.dumps({
+        "method": "subscribe", 
+        "params": {
+            "channel": "book", 
+            "symbol": [product], 
+            "depth": DEPTH
+        }
+    })
+
     async for websocket in websockets.connect(URL, max_size=None):
         session = Session(product)
+        flush_time = time.monotonic() + FLUSH_SECONDS
 
         try:
-            await websocket.send(subscribe_message(product))
+            await websocket.send(subscribe)
 
             async for raw_message in websocket:
                 message = json.loads(raw_message, parse_float=Decimal)
+                current_time = time.monotonic()
 
-                for record in session.handle(message, time.monotonic()):
-                    await queue.put(record)
+                records = session.handle(message, current_time)
+
+                if current_time >= flush_time:
+                    records += session.flush(current_time)
+                    flush_time = current_time + FLUSH_SECONDS
+
+                for record in records:
+                    queue.put_nowait(record)
 
         except websockets.ConnectionClosed:
             print("Disconnected, reconnecting")
@@ -122,32 +142,66 @@ async def run(product: str, queue: asyncio.Queue[dict[str, Any]]) -> None:
             await websocket.close()
             await asyncio.sleep(1)
 
-async def write(
-    queue: asyncio.Queue[dict[str, Any]], output_file: TextIO
+        finally:
+            for record in session.flush(time.monotonic()):
+                queue.put_nowait(record)
+
+async def publish(
+    queue: asyncio.Queue[dict[str, Any]], stream: str, client: Any
 ) -> None:
     
+    previous: dict[str, str] = {}
+
     while True:
-        output_file.write(json.dumps(await queue.get()) + "\n")
+        record = await queue.get()
+        extra = (
+            {"SequenceNumberForOrdering": previous["number"]} 
+            if previous else {}
+        )
 
-async def main(stream: str | None) -> None:
-    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=5000)
+        response = await asyncio.to_thread(
+            client.put_record, StreamName=stream, 
+            Data=json.dumps(record).encode(),
+            PartitionKey=record["product"], **extra
+        )
 
-    with open("capture.jsonl", "a", buffering=1) as capture_file:
-        async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(run("BTC/USD", queue))
+        previous["number"] = response["SequenceNumber"]
+        queue.task_done()
 
-            if stream:
-                tasks.create_task(
-                    publish(queue, stream, boto3.client("kinesis"))
-                )
-            else:
-                tasks.create_task(write(queue, capture_file))
+async def main(product: str, stream: str) -> None:
+    queue = asyncio.Queue(maxsize=5000)
+
+    producer = asyncio.create_task(feed(product, queue))
+
+    consumer = asyncio.create_task(
+        publish(queue, stream, boto3.client("kinesis"))
+    )
+
+    for stop_signal in (signal.SIGINT, signal.SIGTERM):
+        asyncio.get_running_loop().add_signal_handler(
+            stop_signal, producer.cancel
+        )
+
+    done, _ = await asyncio.wait(
+        {producer, consumer}, return_when=asyncio.FIRST_COMPLETED
+    )
+
+    if consumer in done:
+        consumer.result()
+
+    if not producer.cancelled() and producer.done():
+        producer.result()
+
+    await asyncio.wait_for(queue.join(), timeout=20)
+
+    consumer.cancel()
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    
-    parser.add_argument(
-        "--stream", help="Kinesis stream; omit to write capture.jsonl"
-    )
 
-    asyncio.run(main(parser.parse_args().stream))
+    parser.add_argument("--stream", required=True)
+    parser.add_argument("--product", default="BTC/USD")
+
+    arguments = parser.parse_args()
+
+    asyncio.run(main(arguments.product, arguments.stream))

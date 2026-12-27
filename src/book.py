@@ -15,12 +15,12 @@ class Book:
     def apply(self, changes: list[Change]) -> None:
         for side, price, quantity in changes:
             levels = self.bids if side == "buy" else self.asks
-            price_key = Decimal(price)
+            decimal_price = Decimal(price)
 
             if Decimal(quantity) == 0:
-                levels.pop(price_key, None)
+                levels.pop(decimal_price, None)
             else:
-                levels[price_key] = (price, quantity)
+                levels[decimal_price] = (price, quantity)
 
         for price_key in sorted(self.bids, reverse=True)[self.depth:]:
             del self.bids[price_key]
