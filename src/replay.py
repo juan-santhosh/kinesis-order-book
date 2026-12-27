@@ -1,9 +1,14 @@
 import argparse
 import json
 import time
+from collections.abc import Iterable
 from typing import Any, Iterable
 
+import boto3
+
 from book import Book
+from ingest import SNAPSHOT_INTERVAL_SECONDS
+from kinesis import read
 
 class Rebuilder:
     def __init__(self) -> None:
@@ -47,60 +52,58 @@ class Rebuilder:
             self.ready = False
 
 def replay(
-    records: Iterable[dict[str, Any]], speed: float, skip_seconds: float
+    records: Iterable[dict[str, Any]], speed: float, start_seconds: float
 ) -> None:
     
     rebuilder = Rebuilder()
-    first_milliseconds = None
-    start_time = 0.0
+    anchor = None
 
     for record in records:
         rebuilder.feed(record)
 
-        if first_milliseconds is None:
-            first_milliseconds = record["received_milliseconds"]
+        record_seconds = record["received_milliseconds"] / 1000
+        not_started = record_seconds < start_seconds
 
-        elapsed_ms = record["received_milliseconds"] - first_milliseconds
-        elapsed_seconds = elapsed_ms / 1000
-
-        not_ready = (
-            elapsed_seconds < skip_seconds 
-                or not rebuilder.ready 
-                or record["type"] != "delta"
-        )
-
-        if not_ready:
+        if not_started or not rebuilder.ready or record["type"] != "delta":
             continue
 
-        duration = (elapsed_seconds - skip_seconds) / speed
-
-        start_time = start_time or time.monotonic() - duration
-        due_time = start_time + duration
+        anchor = anchor or (time.monotonic(), record_seconds)
+        due_time = anchor[0] + (record_seconds - anchor[1]) / speed
 
         time.sleep(max(0.0, due_time - time.monotonic()))
 
         top = rebuilder.book.top(1)
 
         print(
-            f"{elapsed_seconds:9.3f}s "
-            f"bid {top['bids'][0]}  ask {top['asks'][0]}"
+            f"{record_seconds:.3f} Bid {top['bids'][0]} Ask {top['asks'][0]}"
         )
 
 def main() -> None:
     parser = argparse.ArgumentParser()
 
-    parser.add_argument("path", nargs="?", default="capture.jsonl")
+    parser.add_argument(
+        "--stream", help="Kinesis stream; omit to read capture.jsonl"
+    )
+
+    parser.add_argument("--minutes-ago", type=float, default=10)
     parser.add_argument("--speed", type=float, default=1.0)
-    parser.add_argument("--skip-seconds", type=float, default=0.0)
 
     arguments = parser.parse_args()
 
-    with open(arguments.path) as capture_file:
-        replay(
-            map(json.loads, capture_file), 
-            arguments.speed, 
-            arguments.skip_seconds
+    if arguments.stream:
+        start_seconds = time.time() - arguments.minutes_ago * 60
+        warmup_seconds = SNAPSHOT_INTERVAL_SECONDS + 60
+
+        records = read(
+            arguments.stream, start_seconds - warmup_seconds,
+            boto3.client("kinesis")
         )
+
+        replay(records, arguments.speed, start_seconds)
+        
+    else:
+        with open("capture.jsonl") as capture_file:
+            replay(map(json.loads, capture_file), arguments.speed, 0)
 
 if __name__ == "__main__":
     main()
