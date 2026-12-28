@@ -4,10 +4,15 @@ Description: Market data capture and replay
 Parameters:
   StreamName: {Type: String, Default: market-data}
   LogRetentionDays: {Type: Number, Default: 7}
+  Streaming: {Type: String, Default: "on", AllowedValues: ["on", "off"]}
+
+Conditions:
+  StreamingOn: !Equals [!Ref Streaming, "on"]
 
 Resources:
   Stream:
     Type: AWS::Kinesis::Stream
+    Condition: StreamingOn
     Properties:
       Name: !Ref StreamName
       ShardCount: 1
@@ -58,6 +63,7 @@ Resources:
 
   EventTrigger:
     Type: AWS::Lambda::EventSourceMapping
+    Condition: StreamingOn
     Properties:
       FunctionName: !Ref TableLambda
       EventSourceArn: !GetAtt Stream.Arn
@@ -67,3 +73,44 @@ Resources:
       FunctionResponseTypes: [ReportBatchItemFailures]
       FilterCriteria:
         Filters: [{Pattern: '{"data": {"type": ["top"]}}'}]
+
+  ArchiveBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LifecycleConfiguration:
+        Rules: [{Status: Enabled, ExpirationInDays: 90}]
+
+  FirehoseRole:
+    Type: AWS::IAM::Role
+    Condition: StreamingOn
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {Service: firehose.amazonaws.com}, Action: "sts:AssumeRole"}]
+      Policies:
+        - PolicyName: archive
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ["kinesis:DescribeStream", "kinesis:GetShardIterator", "kinesis:GetRecords", "kinesis:ListShards"]
+                Resource: !GetAtt Stream.Arn
+              - Effect: Allow
+                Action: ["s3:AbortMultipartUpload", "s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:PutObject"]
+                Resource: [!GetAtt ArchiveBucket.Arn, !Sub "${ArchiveBucket.Arn}/*"]
+
+  Firehose:
+    Type: AWS::KinesisFirehose::DeliveryStream
+    Condition: StreamingOn
+    Properties:
+      DeliveryStreamType: KinesisStreamAsSource
+      KinesisStreamSourceConfiguration:
+        KinesisStreamARN: !GetAtt Stream.Arn
+        RoleARN: !GetAtt FirehoseRole.Arn
+      ExtendedS3DestinationConfiguration:
+        BucketARN: !GetAtt ArchiveBucket.Arn
+        RoleARN: !GetAtt FirehoseRole.Arn
+        Prefix: raw/
+        CompressionFormat: GZIP

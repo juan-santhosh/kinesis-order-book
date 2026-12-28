@@ -160,7 +160,7 @@ async def publish(
 
         response = await asyncio.to_thread(
             client.put_record, StreamName=stream, 
-            Data=json.dumps(record).encode(),
+            Data=(json.dumps(record) + "\n").encode(),
             PartitionKey=record["product"], **extra
         )
 

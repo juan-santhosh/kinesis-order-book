@@ -7,9 +7,21 @@ Parameters:
   LogRetentionDays:
     Type: Number
     Default: 7
+  Streaming:
+    Type: String
+    Default: 'on'
+    AllowedValues:
+    - 'on'
+    - 'off'
+Conditions:
+  StreamingOn:
+    Fn::Equals:
+    - Ref: Streaming
+    - 'on'
 Resources:
   Stream:
     Type: AWS::Kinesis::Stream
+    Condition: StreamingOn
     Properties:
       Name:
         Ref: StreamName
@@ -68,7 +80,7 @@ Resources:
       Handler: handler.lambda_handler
       Code:
         S3Bucket: market-data-timemachine-deploy-893445410374-ap-southeast-2-an
-        S3Key: 3a14e36f209f2d2eb6431081b78c4e71
+        S3Key: ef00cf320404510a0f7a1ed94d3bd80d
       Role:
         Fn::GetAtt:
         - LambdaRole
@@ -79,6 +91,7 @@ Resources:
             Ref: Table
   EventTrigger:
     Type: AWS::Lambda::EventSourceMapping
+    Condition: StreamingOn
     Properties:
       FunctionName:
         Ref: TableLambda
@@ -94,3 +107,75 @@ Resources:
       FilterCriteria:
         Filters:
         - Pattern: '{"data": {"type": ["top"]}}'
+  ArchiveBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LifecycleConfiguration:
+        Rules:
+        - Status: Enabled
+          ExpirationInDays: 90
+  FirehoseRole:
+    Type: AWS::IAM::Role
+    Condition: StreamingOn
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: firehose.amazonaws.com
+          Action: sts:AssumeRole
+      Policies:
+      - PolicyName: archive
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - kinesis:DescribeStream
+            - kinesis:GetShardIterator
+            - kinesis:GetRecords
+            - kinesis:ListShards
+            Resource:
+              Fn::GetAtt:
+              - Stream
+              - Arn
+          - Effect: Allow
+            Action:
+            - s3:AbortMultipartUpload
+            - s3:GetBucketLocation
+            - s3:ListBucket
+            - s3:ListBucketMultipartUploads
+            - s3:PutObject
+            Resource:
+            - Fn::GetAtt:
+              - ArchiveBucket
+              - Arn
+            - Fn::Sub: ${ArchiveBucket.Arn}/*
+  Firehose:
+    Type: AWS::KinesisFirehose::DeliveryStream
+    Condition: StreamingOn
+    Properties:
+      DeliveryStreamType: KinesisStreamAsSource
+      KinesisStreamSourceConfiguration:
+        KinesisStreamARN:
+          Fn::GetAtt:
+          - Stream
+          - Arn
+        RoleARN:
+          Fn::GetAtt:
+          - FirehoseRole
+          - Arn
+      ExtendedS3DestinationConfiguration:
+        BucketARN:
+          Fn::GetAtt:
+          - ArchiveBucket
+          - Arn
+        RoleARN:
+          Fn::GetAtt:
+          - FirehoseRole
+          - Arn
+        Prefix: raw/
+        CompressionFormat: GZIP
