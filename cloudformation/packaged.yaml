@@ -15,3 +15,82 @@ Resources:
         Ref: StreamName
       ShardCount: 1
       RetentionPeriodHours: 24
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: market-hot
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: pk
+        AttributeType: S
+      KeySchema:
+      - AttributeName: pk
+        KeyType: HASH
+  LambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: lambda.amazonaws.com
+          Action: sts:AssumeRole
+      ManagedPolicyArns:
+      - arn:aws:iam::aws:policy/service-role/AWSLambdaKinesisExecutionRole
+      Policies:
+      - PolicyName: write-dynamodb
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: dynamodb:PutItem
+            Resource:
+              Fn::GetAtt:
+              - Table
+              - Arn
+  TableLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:
+        Fn::Sub: /aws/lambda/${StreamName}-table
+      RetentionInDays:
+        Ref: LogRetentionDays
+  TableLambda:
+    Type: AWS::Lambda::Function
+    DependsOn: TableLogs
+    Properties:
+      FunctionName:
+        Fn::Sub: ${StreamName}-table
+      Runtime: python3.15
+      Architectures:
+      - arm64
+      Handler: handler.lambda_handler
+      Code:
+        S3Bucket: market-data-timemachine-deploy-893445410374-ap-southeast-2-an
+        S3Key: 3a14e36f209f2d2eb6431081b78c4e71
+      Role:
+        Fn::GetAtt:
+        - LambdaRole
+        - Arn
+      Environment:
+        Variables:
+          TABLE:
+            Ref: Table
+  EventTrigger:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      FunctionName:
+        Ref: TableLambda
+      EventSourceArn:
+        Fn::GetAtt:
+        - Stream
+        - Arn
+      StartingPosition: LATEST
+      BatchSize: 100
+      MaximumRetryAttempts: 3
+      FunctionResponseTypes:
+      - ReportBatchItemFailures
+      FilterCriteria:
+        Filters:
+        - Pattern: '{"data": {"type": ["top"]}}'

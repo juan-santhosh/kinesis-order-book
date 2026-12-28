@@ -40,7 +40,7 @@ def process(event: dict[str, Any], table: Any) -> dict[str, Any]:
         try:
             record = json.loads(base64.b64decode(item["kinesis"]["data"]))
 
-            if record["kind"] == "top":
+            if record["type"] == "top":
                 save(record, table)
 
         except Exception as error:
