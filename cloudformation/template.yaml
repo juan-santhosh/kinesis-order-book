@@ -114,3 +114,7 @@ Resources:
         RoleARN: !GetAtt FirehoseRole.Arn
         Prefix: raw/
         CompressionFormat: GZIP
+
+Outputs:
+  ArchiveBucketName:
+    Value: !Ref ArchiveBucket

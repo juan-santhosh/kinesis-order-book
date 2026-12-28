@@ -179,3 +179,7 @@ Resources:
           - Arn
         Prefix: raw/
         CompressionFormat: GZIP
+Outputs:
+  ArchiveBucketName:
+    Value:
+      Ref: ArchiveBucket
